@@ -1,72 +1,84 @@
 # envpeek
 
-Safely inspect environment variables from the terminal. Groups by prefix, masks secrets, and supports filtering.
+Inspect, filter, and search environment variables from the terminal. Zero dependencies — Python 3 stdlib only.
 
-## Features
-
-- 🔒 **Secret masking** — automatically detects and masks values that look like API keys, tokens, passwords
-- 📂 **Prefix grouping** — organizes variables by prefix (e.g., `AWS_*`, `DOCKER_*`, `NODE_*`)
-- 🔍 **Filtering** — search for variables by name pattern
-- 🎨 **Colorized output** — easy to scan in the terminal
-- 📋 **Export mode** — output as sanitized `.env` format for sharing
-
-## Installation
+## Install
 
 ```bash
-pip install envpeek
-```
+# Download and make executable
+curl -sL https://raw.githubusercontent.com/miasus-agentic/envpeek/main/envpeek.py -o envpeek
+chmod +x envpeek
 
-Or run directly:
-
-```bash
-python envpeek.py
+# Or clone
+git clone https://github.com/miasus-agentic/envpeek.git
+cd envpeek
 ```
 
 ## Usage
 
 ```bash
-# Show all variables, grouped and masked
-envpeek
+# Show all environment variables
+python3 envpeek.py
 
 # Filter by prefix
-envpeek --filter AWS
+python3 envpeek.py -p PATH
 
-# Show only suspected secrets (masked)
-envpeek --secrets-only
+# Search for substring
+python3 envpeek.py -s python
 
-# Show full values (no masking)
-envpeek --no-mask
+# Regex match on key or value
+python3 envpeek.py -r 'HOME|USER|SHELL'
 
-# Export as sanitized .env format
-envpeek --export > safe-env.txt
+# Case-insensitive search
+python3 envpeek.py -s python -i
 
-# Search by name pattern
-envpeek --search database
+# Keys only (hide values)
+python3 envpeek.py --keys-only
+
+# Mask values (safe for screenshots/streams)
+python3 envpeek.py --mask
+
+# Output as JSON
+python3 envpeek.py --json
+
+# Output as shell export statements (portable env snapshot)
+python3 envpeek.py --export > env_backup.sh
+
+# Group by prefix
+python3 envpeek.py --group
+
+# Stats and counts
+python3 envpeek.py --count
+
+# Combine filters
+python3 envpeek.py -p AWS --mask --group
 ```
 
-## Example Output
+## Options
 
-```
-── AWS (3 variables) ──────────────────
-  AWS_ACCESS_KEY_ID      = AKIA***REDACTED
-  AWS_DEFAULT_REGION     = us-east-1
-  AWS_SECRET_ACCESS_KEY  = ***REDACTED (suspected secret)
+| Flag | Description |
+|---|---|
+| `-p, --prefix` | Filter by key prefix |
+| `-r, --regex` | Regex pattern to match key or value |
+| `-s, --search` | Substring search in keys and values |
+| `-i, --ignore-case` | Case-insensitive matching |
+| `--keys-only` | Show only key names |
+| `--mask` | Mask values (first 2 chars + asterisks) |
+| `--max-value-len N` | Truncate values > N chars (default: 80, 0=unlimited) |
+| `--json` | Output as JSON |
+| `--export` | Output as shell export statements |
+| `--group` | Group by prefix (before first underscore) |
+| `--count` | Show count and stats |
+| `--version` | Show version |
 
-── NODE (2 variables) ─────────────────
-  NODE_ENV               = production
-  NODE_PATH              = /usr/local/lib/node_modules
+## Use Cases
 
-── DATABASE (1 variable) ──────────────
-  DATABASE_URL           = ***REDACTED (suspected secret)
-```
-
-## Secret Detection
-
-Values are flagged as secrets if they match patterns for:
-- API keys and tokens (length > 20, alphanumeric)
-- Variables with names containing `KEY`, `SECRET`, `TOKEN`, `PASSWORD`, `CREDENTIAL`
-- Base64-encoded strings
-- URLs with embedded credentials
+- **Debug container env**: quickly check what env vars a Docker container has
+- **Safe screenshots**: `--mask` hides secrets before sharing terminal output
+- **Portable env backup**: `--export` creates restorable shell script
+- **Find leaked vars**: search for tokens, keys, secrets by pattern
+- **CI/CD debugging**: dump filtered env in build pipelines
+- **Profile grouping**: `--group` shows which tools set which vars
 
 ## License
 

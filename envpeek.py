@@ -1,159 +1,165 @@
 #!/usr/bin/env python3
-"""envpeek — safely inspect environment variables with secret masking."""
+"""envpeek - Inspect, filter, and search environment variables from the terminal."""
 
 import argparse
+import json
 import os
 import re
-import sys
 from collections import defaultdict
 
-# ANSI colors
-CYAN = "\033[36m"
-YELLOW = "\033[33m"
-RED = "\033[31m"
-GREEN = "\033[32m"
-DIM = "\033[2m"
-BOLD = "\033[1m"
-RESET = "\033[0m"
-
-SECRET_PATTERNS = [
-    re.compile(r"(?i)(key|secret|token|password|passwd|credential|auth|api)", re.IGNORECASE),
-]
-
-SECRET_VALUE_PATTERNS = [
-    re.compile(r"^[A-Za-z0-9+/=_\-]{20,}$"),  # long alphanumeric (API keys)
-    re.compile(r"^(ghp_|sk-|AKIA|xoxb-|xoxp-|Bearer\s)"),  # known key prefixes
-    re.compile(r"^https?://[^@]+:[^@]+@"),  # URLs with embedded creds
-    re.compile(r"^[A-Za-z0-9+/]{40,}={0,2}$"),  # base64 blobs
-]
+__version__ = "1.0.0"
 
 
-def looks_like_secret(name: str, value: str) -> bool:
-    """Check if a variable name or value looks like a secret."""
-    for pat in SECRET_PATTERNS:
-        if pat.search(name):
-            return True
-    for pat in SECRET_VALUE_PATTERNS:
-        if pat.match(value):
-            return True
-    return False
+def get_vars(prefix=None, pattern=None, case_insensitive=False):
+    """Get filtered environment variables."""
+    env = dict(os.environ)
+    results = {}
+    flags = re.IGNORECASE if case_insensitive else 0
 
-
-def mask_value(value: str) -> str:
-    """Mask a secret value, showing first 3 and last 3 chars if long enough."""
-    if len(value) <= 6:
-        return "***"
-    return f"{value[:3]}***{value[-3:]}"
-
-
-def get_prefix(name: str) -> str:
-    """Extract grouping prefix from variable name."""
-    parts = name.split("_", 1)
-    return parts[0] if len(parts) > 1 else "_OTHER"
-
-
-def collect_env(filter_prefix: str = None, search: str = None):
-    """Collect and group environment variables."""
-    groups = defaultdict(list)
-    for name, value in sorted(os.environ.items()):
-        if filter_prefix and not name.startswith(filter_prefix.upper()):
+    for key, value in sorted(env.items()):
+        if prefix and not key.startswith(prefix):
             continue
-        if search and search.lower() not in name.lower():
-            continue
-        prefix = get_prefix(name)
-        groups[prefix].append((name, value))
+        if pattern:
+            regex = re.compile(pattern, flags)
+            if not regex.search(key) and not regex.search(value):
+                continue
+        results[key] = value
+    return results
+
+
+def format_table(vars_dict, show_values=True, mask=False, max_value_len=80):
+    """Format env vars as aligned table."""
+    if not vars_dict:
+        return "  (no matches)"
+
+    max_key = max(len(k) for k in vars_dict)
+    lines = []
+    for key in sorted(vars_dict):
+        val = vars_dict[key]
+        if mask:
+            val = val[:2] + "*" * (len(val) - 2) if len(val) > 2 else "***"
+        elif max_value_len and len(val) > max_value_len:
+            val = val[:max_value_len] + "..."
+        if show_values:
+            lines.append(f"  {key:<{max_key}} = {val}")
+        else:
+            lines.append(f"  {key}")
+    return "\n".join(lines)
+
+
+def format_json(vars_dict):
+    """Format env vars as JSON."""
+    return json.dumps(vars_dict, indent=2, sort_keys=True)
+
+
+def format_export(vars_dict):
+    """Format as shell export statements."""
+    lines = []
+    for key in sorted(vars_dict):
+        val = vars_dict[key].replace("'", "'\\''")
+        lines.append(f"export {key}='{val}'")
+    return "\n".join(lines)
+
+
+def group_vars(vars_dict):
+    """Group env vars by prefix (before first underscore)."""
+    groups = defaultdict(dict)
+    for key, value in vars_dict.items():
+        grp = key.split("_")[0] if "_" in key else "(no prefix)"
+        groups[grp][key] = value
     return dict(sorted(groups.items()))
 
 
-def print_grouped(groups: dict, mask: bool = True, secrets_only: bool = False, no_color: bool = False):
-    """Print environment variables grouped by prefix."""
-    c = lambda code, text: f"{code}{text}{RESET}" if not no_color else text
-
-    total = 0
-    secrets = 0
-    for prefix, vars_list in groups.items():
-        display_vars = []
-        for name, value in vars_list:
-            is_secret = looks_like_secret(name, value)
-            if secrets_only and not is_secret:
-                continue
-            display_vars.append((name, value, is_secret))
-            total += 1
-            if is_secret:
-                secrets += 1
-
-        if not display_vars:
-            continue
-
-        header = f" {prefix} ({len(display_vars)}) "
-        width = max(40, len(header) + 10)
-        print(f"\n{c(CYAN, '──' + header.ljust(width, '─'))}")
-
-        max_name = max(len(n) for n, _, _ in display_vars)
-        for name, value, is_secret in display_vars:
-            if mask and is_secret:
-                display = c(YELLOW, mask_value(value))
-                tag = c(RED, " 🔒 secret")
-            elif mask and len(value) > 80:
-                display = c(DIM, value[:77] + "...")
-                tag = ""
-            else:
-                display = c(GREEN, value)
-                tag = ""
-            print(f"  {c(BOLD, name.ljust(max_name))} = {display}{tag}")
-
-    print(f"\n{c(DIM, f'Total: {total} variables, {secrets} suspected secrets')}")
-
-    if not mask:
-        print(f"{c(RED, '⚠  Values shown unmasked — be careful sharing this output!')}")
-
-
-def export_env(groups: dict):
-    """Export as sanitized .env format."""
-    print("# envpeek sanitized export — secrets are masked")
-    print(f"# Generated from {len(os.environ)} environment variables\n")
-    for prefix, vars_list in groups.items():
-        print(f"# --- {prefix} ---")
-        for name, value in vars_list:
-            if looks_like_secret(name, value):
-                print(f"{name}=<REDACTED>")
-            else:
-                # quote values with spaces
-                if " " in value or "#" in value:
-                    print(f'{name}="{value}"')
-                else:
-                    print(f"{name}={value}")
-        print()
+def count_vars(vars_dict):
+    """Count and categorize env vars."""
+    total = len(vars_dict)
+    total_size = sum(len(k) + len(v) for k, v in vars_dict.items())
+    empty = sum(1 for v in vars_dict.values() if not v)
+    longest_key = max(vars_dict.keys(), key=len) if vars_dict else "N/A"
+    longest_val_key = max(vars_dict.keys(), key=lambda k: len(vars_dict[k])) if vars_dict else "N/A"
+    return {
+        "total": total,
+        "empty": empty,
+        "total_size_bytes": total_size,
+        "longest_key": longest_key,
+        "longest_value_key": longest_val_key,
+    }
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Safely inspect environment variables with secret masking.",
+        prog="envpeek",
+        description="Inspect, filter, and search environment variables.",
+        epilog=(
+            "Examples:\n"
+            "  envpeek                       # show all env vars\n"
+            "  envpeek -p PATH               # vars starting with PATH\n"
+            "  envpeek -r 'HOME|USER'        # regex match on key or value\n"
+            "  envpeek -s python             # search for 'python' anywhere\n"
+            "  envpeek --json                # output as JSON\n"
+            "  envpeek --group               # group by prefix\n"
+            "  envpeek --mask                # mask values (safe for screenshots)\n"
+            "  envpeek --count               # stats about env vars\n"
+            "  envpeek --export              # output as shell export statements"
+        ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="Examples:\n"
-        "  envpeek                  # show all, grouped and masked\n"
-        "  envpeek -f AWS           # filter AWS_* variables\n"
-        "  envpeek -s database      # search for 'database' in names\n"
-        "  envpeek --export         # sanitized .env format\n",
     )
-    parser.add_argument("-f", "--filter", metavar="PREFIX", help="show only variables starting with PREFIX")
-    parser.add_argument("-s", "--search", metavar="TERM", help="search variable names for TERM")
-    parser.add_argument("--secrets-only", action="store_true", help="show only suspected secret variables")
-    parser.add_argument("--no-mask", action="store_true", help="show full values without masking")
-    parser.add_argument("--no-color", action="store_true", help="disable colorized output")
-    parser.add_argument("--export", action="store_true", help="output as sanitized .env format")
+    parser.add_argument("-p", "--prefix", help="Filter by key prefix (e.g. PATH, HOME)")
+    parser.add_argument("-r", "--regex", help="Regex pattern to match key or value")
+    parser.add_argument("-s", "--search", help="Substring search in keys and values")
+    parser.add_argument("-i", "--ignore-case", action="store_true", help="Case-insensitive matching")
+    parser.add_argument("--keys-only", action="store_true", help="Show only key names, no values")
+    parser.add_argument("--mask", action="store_true", help="Mask values (first 2 chars + asterisks)")
+    parser.add_argument("--max-value-len", type=int, default=80, help="Truncate values > N chars (0=unlimited)")
+    parser.add_argument("--json", action="store_true", dest="json_out", help="Output as JSON")
+    parser.add_argument("--export", action="store_true", help="Output as shell export statements")
+    parser.add_argument("--group", action="store_true", help="Group by prefix (before first underscore)")
+    parser.add_argument("--count", action="store_true", help="Show count and stats")
+    parser.add_argument("--version", action="version", version=f"envpeek {__version__}")
+
     args = parser.parse_args()
 
-    groups = collect_env(filter_prefix=args.filter, search=args.search)
+    pattern = args.regex
+    if args.search:
+        pattern = re.escape(args.search)
 
-    if not groups:
-        print("No matching environment variables found.", file=sys.stderr)
-        sys.exit(1)
+    max_val = args.max_value_len if args.max_value_len > 0 else None
+    vars_dict = get_vars(prefix=args.prefix, pattern=pattern, case_insensitive=args.ignore_case)
+
+    if args.count:
+        stats = count_vars(vars_dict)
+        print(f"Total variables:  {stats['total']}")
+        print(f"Empty variables:  {stats['empty']}")
+        print(f"Total size:       {stats['total_size_bytes']} bytes")
+        print(f"Longest key:      {stats['longest_key']}")
+        print(f"Longest value:    {stats['longest_value_key']}")
+        return
+
+    if args.json_out:
+        print(format_json(vars_dict))
+        return
 
     if args.export:
-        export_env(groups)
-    else:
-        print_grouped(groups, mask=not args.no_mask, secrets_only=args.secrets_only, no_color=args.no_color)
+        print(format_export(vars_dict))
+        return
+
+    if args.group:
+        groups = group_vars(vars_dict)
+        for grp, grp_vars in groups.items():
+            print(f"\n[{grp}] ({len(grp_vars)} vars)")
+            print(format_table(grp_vars, show_values=not args.keys_only,
+                               mask=args.mask, max_value_len=max_val))
+        print(f"\nTotal: {len(vars_dict)} variables in {len(groups)} groups")
+        return
+
+    if args.prefix:
+        print(f"Prefix: {args.prefix}*")
+    if pattern:
+        print(f"Pattern: {pattern}")
+    print()
+    print(format_table(vars_dict, show_values=not args.keys_only,
+                       mask=args.mask, max_value_len=max_val))
+    print(f"\n({len(vars_dict)} variables)")
 
 
 if __name__ == "__main__":
